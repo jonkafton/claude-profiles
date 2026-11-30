@@ -139,6 +139,8 @@ Do not paste the link itself into the code box: it expects the short code, and r
 | ⇧⌘1 to ⇧⌘9 | New window on that profile |
 | ⌘, | Profiles screen |
 | ⇧⌘S | Servers screen |
+| ⌘F | Find in the page; ↩ and ⇧↩ step between matches, esc closes |
+| ⌘G / ⇧⌘G | Next / previous match |
 | ⌘R | Reload |
 | ⌘[ / ⌘] | Back / forward |
 | ⇧⌘H | Back to the profile's start page |

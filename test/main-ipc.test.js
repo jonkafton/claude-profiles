@@ -82,6 +82,38 @@ describe('Servers screen actions', () => {
     await p;
     assert.deepEqual(order, ['stop', 'stopped', 'start']);
   });
+  test('a second restart while one is under way joins it instead of stopping the new server', async (t) => {
+    const h = await loadMain(t, { profiles: [WORK] });
+    const order = [];
+    let release;
+    mgr.impl.stopServer = () => new Promise((r) => { order.push('stop'); release = r; });
+    mgr.impl.startServer = async () => { order.push('start'); };
+    const first = h.mgrCall(h.win(), 'restart', 'work-app');
+    await settle();
+    const second = h.mgrCall(h.win(), 'restart', 'work-app');
+    await settle();
+    release();
+    await Promise.all([first, second]);
+    assert.deepEqual(order, ['stop', 'start']);
+  });
+  test('a stop during a restart waits for the restart to finish', async (t) => {
+    const h = await loadMain(t, { profiles: [WORK] });
+    const order = [];
+    let release;
+    mgr.impl.stopServer = () => new Promise((r) => { order.push('stop'); release = r; });
+    mgr.impl.startServer = async () => { order.push('start'); };
+    const restart = h.mgrCall(h.win(), 'restart', 'work-app');
+    await settle();
+    const stop = h.mgrCall(h.win(), 'stop', 'work-app');
+    await settle();
+    assert.deepEqual(order, ['stop']);
+    release();
+    await restart;
+    await settle();
+    release();
+    await stop;
+    assert.deepEqual(order, ['stop', 'start', 'stop']);
+  });
   test('an action refreshes the sidebar badges shortly after', async (t) => {
     const h = await loadMain(t, { profiles: [WORK] });
     await h.mgrCall(h.win(), 'stop', 'work-app');

@@ -80,6 +80,13 @@ describe('making room on a full server', () => {
     await run();
     assert.deepEqual(posted('archive'), []);
   });
+  test('says once, not every pass, when nothing could be archived', async (t) => {
+    const { logs, run } = await setup(t, { live: sessions(95).map((s) => s.id) });
+    await run();
+    await run(5 * 60000);
+    await run(5 * 60000);
+    assert.equal(logs.filter((l) => l.includes('places used')).length, 1);
+  });
   test('a failed archive is logged and not recorded', async (t) => {
     const { h, logs, run } = await setup(t, { archiveFails: ['cse_1'] });
     await run();

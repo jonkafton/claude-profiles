@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+<title>Find</title>
+<style>
+  :root { --bg: #fffefb; --ink: #3d3929; --muted: #8a8573; --ring: #c96442; --line: #d9d6ca; --hover: rgba(0, 0, 0, 0.06); }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #2e2d2a; --ink: #e8e6dc; --muted: #8f8b7e; --ring: #d97757; --line: #44423c; --hover: rgba(255, 255, 255, 0.08); }
+  }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none;
+    font: 500 12.5px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; color: var(--ink); }
+  /* The bar hangs from the top edge of the page, so only its bottom corners are rounded. */
+  .bar { box-sizing: border-box; margin: 0 8px 0 0; height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 6px 0 10px;
+    background: var(--bg); border: 1px solid var(--line); border-top: none; border-radius: 0 0 10px 10px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); }
+  input { all: unset; flex: 1; min-width: 0; font: inherit; font-weight: 400; color: var(--ink); user-select: text; }
+  input::placeholder { color: var(--muted); }
+  .count { flex: none; min-width: 48px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .count.none { color: var(--ring); }
+  button { all: unset; flex: none; width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; cursor: pointer; color: var(--ink); font-size: 14px; }
+  button:hover { background: var(--hover); }
+  button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+  button:disabled { color: var(--muted); cursor: default; background: none; }
+  .sep { flex: none; width: 1px; height: 18px; background: var(--line); margin: 0 2px; }
+</style>
+</head>
+<body>
+<div class="bar" role="search">
+  <input id="q" type="text" placeholder="Find in page" autocomplete="off" spellcheck="false" aria-label="Find in page">
+  <span id="count" class="count" aria-live="polite"></span>
+  <span class="sep"></span>
+  <button id="prev" title="Previous (⇧↩)" aria-label="Previous match" disabled>‹</button>
+  <button id="next" title="Next (↩)" aria-label="Next match" disabled>›</button>
+  <button id="close" title="Close (esc)" aria-label="Close">×</button>
+</div>
+<script>
+  const q = document.getElementById('q');
+  const count = document.getElementById('count');
+  const prev = document.getElementById('prev');
+  const next = document.getElementById('next');
+  let matches = 0;
+  const show = (r) => {
+    matches = q.value ? r.matches : 0;
+    count.textContent = !q.value ? '' : matches ? `${r.activeMatchOrdinal} of ${matches}` : 'No matches';
+    count.className = `count${q.value && !matches ? ' none' : ''}`;
+    prev.disabled = next.disabled = matches < 2;
+  };
+  const step = (forward) => { if (q.value) window.findBar.search(q.value, { forward, again: true }); };
+  q.addEventListener('input', () => { window.findBar.search(q.value); if (!q.value) show({ matches: 0 }); });
+  q.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); step(!e.shiftKey); }
+    else if (e.key === 'Escape') { e.preventDefault(); window.findBar.close(); }
+  });
+  // Esc closes the bar from its buttons too.
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && e.target !== q) window.findBar.close(); });
+  prev.addEventListener('click', () => step(false));
+  next.addEventListener('click', () => step(true));
+  document.getElementById('close').addEventListener('click', () => window.findBar.close());
+  window.findBar.onResult(show);
+  // Shown again: take the keyboard, offer the last search for retyping, and highlight it on the page now showing.
+  window.findBar.onShow(() => { q.focus(); q.select(); if (q.value) window.findBar.search(q.value); });
+  q.focus();
+</script>
+</body>
+</html>

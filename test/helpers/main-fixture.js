@@ -77,7 +77,8 @@ async function loadMain(t, { profiles = [], extra = {}, saved, singleInstance = 
 function makeHandle(configDir, userData) {
   const appWindows = () => fe.state.windows.filter((w) => !(w instanceof fe.electron.BrowserWindow) && !w.destroyed);
   const sidebarOf = (w) => w.contentView.children[0];
-  const contentViews = (w) => w.contentView.children.slice(1);
+  const findBarOf = (w) => w.contentView.children.find((v) => panelOf(v) === 'find') || null;
+  const contentViews = (w) => w.contentView.children.slice(1).filter((v) => v !== findBarOf(w));
   const partitionOf = (v) => v.webPreferences.session?.partition || null;
   const panelOf = (v) => (v.webPreferences.preload ? path.basename(v.webPreferences.preload, '-preload.js') : null);
   const activeView = (w) => contentViews(w).find((v) => v.visible) || null;
@@ -88,6 +89,7 @@ function makeHandle(configDir, userData) {
     appWindows,
     win: (i = 0) => appWindows()[i],
     sidebarOf,
+    findBarOf,
     contentViews,
     activeView,
     partitionOf,

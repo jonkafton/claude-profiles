@@ -17,6 +17,9 @@ const { createManager } = require('./manager');
 
 const CONFIG_DIR = process.env.CLAUDE_PROFILES_DIR || P.DEFAULT_CONFIG_DIR;
 const SIDEBAR_WIDTH = 76;
+// The find bar (⌘F) floats over the top right of the active page.
+const FIND_WIDTH = 360;
+const FIND_HEIGHT = 44;
 // The app's own screens occupy a window's content area the way a profile does.
 const SERVERS = '__servers';
 const PROFILES = '__profiles';
@@ -45,7 +48,7 @@ const mgr = createManager({
 });
 
 let config;
-// BaseWindow.id -> { win, sidebar: WebContentsView, views: Map<id, WebContentsView>, activeId }.
+// BaseWindow.id -> { win, sidebar: WebContentsView, views: Map<id, WebContentsView>, activeId, find?: WebContentsView, findText }.
 // The sidebar is its own view rather than the window's page: a window's page stops painting once
 // other views sit on top of it.
 const windows = new Map();
@@ -228,6 +231,72 @@ function layout(w) {
   const { width, height } = w.win.getContentBounds();
   w.sidebar.setBounds({ x: 0, y: 0, width: SIDEBAR_WIDTH, height });
   for (const view of w.views.values()) view.setBounds({ x: SIDEBAR_WIDTH, y: 0, width: Math.max(0, width - SIDEBAR_WIDTH), height });
+  if (w.find) w.find.setBounds({ x: Math.max(SIDEBAR_WIDTH, width - FIND_WIDTH), y: 0, width: FIND_WIDTH, height: FIND_HEIGHT });
+}
+
+// ---- find in page (⌘F) --------------------------------------------------------------------------------
+// The pages are Claude's own, so the bar is this app's: a small view floating over the active page, which
+// searches whichever page the window is showing (a profile or one of the app's screens).
+function findView(w) {
+  if (w.find) return w.find;
+  const view = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'find-preload.js'), sandbox: true, contextIsolation: true } });
+  view.setBackgroundColor('#00000000');
+  view.setVisible(false);
+  w.find = view;
+  w.win.contentView.addChildView(view);
+  layout(w);
+  view.webContents.loadFile(path.join(__dirname, 'find.html'));
+  if (process.env.CLAUDE_PROFILES_DEBUG) view.webContents.on('console-message', (e) => console.log('[find]', e.level, e.message));
+  return view;
+}
+// Views added later sit on top of earlier ones: keep the bar above the page it searches.
+function raiseFind(w) {
+  if (!w.find) return;
+  try { w.win.contentView.removeChildView(w.find); } catch { /* not attached */ }
+  w.win.contentView.addChildView(w.find);
+}
+function showFind(w) {
+  if (!w || w.win.isDestroyed()) return;
+  const view = findView(w);
+  raiseFind(w);
+  view.setVisible(true);
+  w.findOpen = true;
+  const ready = () => { if (!view.webContents.isDestroyed()) { view.webContents.send('find-show'); view.webContents.focus(); } };
+  if (view.webContents.isLoading()) view.webContents.once('did-finish-load', ready); else ready();
+}
+function hideFind(w) {
+  if (!w?.findOpen) return;
+  w.findOpen = false;
+  w.findStale = true; // stopping ends the page's search session
+  w.find.setVisible(false);
+  const page = w.views.get(w.activeId)?.webContents;
+  if (page && !page.isDestroyed()) { page.stopFindInPage('keepSelection'); page.focus(); }
+}
+// A fresh search starts over from the top of the page; a step moves to the next or previous match.
+function runFind(w, text, { forward = true, again = false } = {}) {
+  const page = w.views.get(w.activeId)?.webContents;
+  if (!page || page.isDestroyed()) return;
+  const fresh = !again || text !== w.findText || w.findStale;
+  w.findText = text;
+  w.findStale = false;
+  if (!text) { page.stopFindInPage('clearSelection'); w.find?.webContents.send('find-result', { activeMatchOrdinal: 0, matches: 0 }); return; }
+  page.findInPage(text, { forward, findNext: fresh });
+}
+// ⌘G / ⇧⌘G: step through the current search. With the bar closed, open it: on showing, the bar searches
+// its text again, from the top, since the closed bar's session is gone.
+function findAgain(forward) {
+  const w = focusedState();
+  if (!w) return;
+  if (!w.findOpen) { showFind(w); return; }
+  if (w.findText) runFind(w, w.findText, { forward, again: true });
+}
+// Match counts come back on the page's own webContents; pass them to the bar while that page is the one showing.
+function reportFinds(w, id, contents) {
+  contents.on('found-in-page', (_e, result) => {
+    if (w.activeId === id && w.findOpen && w.find && !w.find.webContents.isDestroyed()) w.find.webContents.send('find-result', { activeMatchOrdinal: result.activeMatchOrdinal, matches: result.matches });
+  });
+  // A new document has no search session: the next step must start a fresh one.
+  contents.on('did-navigate', () => { if (w.activeId === id) w.findStale = true; });
 }
 
 // A window loads a profile only when it is first shown there, so extra windows stay light.
@@ -236,7 +305,9 @@ function viewFor(w, id) {
   if (view) return view;
   if (isPanel(id)) {
     view = new WebContentsView({ webPreferences: { preload: path.join(__dirname, PANELS[id].preload), sandbox: true, contextIsolation: true } });
+    reportFinds(w, id, view.webContents);
     w.win.contentView.addChildView(view);
+    raiseFind(w);
     w.views.set(id, view);
     layout(w);
     view.webContents.loadFile(path.join(__dirname, PANELS[id].page));
@@ -252,7 +323,9 @@ function viewFor(w, id) {
   const onPage = () => { if (newSessionScreen(view.webContents.getURL())) requestRoom(); unarchiveIfOurs(view.webContents, p); continueIfStranded(view.webContents, p); };
   view.webContents.on('did-navigate', onPage);
   view.webContents.on('did-navigate-in-page', onPage);
+  reportFinds(w, p.id, view.webContents);
   w.win.contentView.addChildView(view);
+  raiseFind(w);
   w.views.set(p.id, view);
   layout(w);
   view.webContents.loadURL(p.url);
@@ -309,6 +382,7 @@ function syncDockIcon(w) {
 
 function select(w, id) {
   if (!w || w.win.isDestroyed() || (!isPanel(id) && !profile(id))) return;
+  if (id !== w.activeId) hideFind(w);
   w.activeId = id;
   const view = viewFor(w, id);
   for (const [vid, v] of w.views) v.setVisible(vid === id);
@@ -346,7 +420,10 @@ async function continueIfStranded(contents, p) {
       return ((await e.json()).data || []).filter((x) => x.event_type === 'user' || x.event_type === 'assistant').map((x) => x.payload?.uuid).filter(Boolean);
     };
     const result = await mgr.continueSession([p.id, signInId(p)], record, { messageIds });
-    if (!result.sessionId) return;
+    if (!result.sessionId) {
+      if (result.skipped && result.skipped !== 'connected') mgr.log(`did not continue ${id} in ${p.name}: ${result.skipped}`);
+      return;
+    }
     console.log(`[continue] ${id} -> ${result.sessionId}`);
     // Only move the view if it is still on the stranded session.
     if (!contents.isDestroyed() && contents.getURL().includes(m[1])) contents.loadURL(`https://claude.ai/code/${result.sessionId.replace(/^cse_/, 'session_')}`);
@@ -384,7 +461,7 @@ function createWindow({ activeId, bounds } = {}) {
     webPreferences: { preload: path.join(__dirname, 'sidebar-preload.js'), sandbox: true, contextIsolation: true },
   });
   win.contentView.addChildView(sidebar);
-  const w = { win, sidebar, views: new Map(), activeId: null };
+  const w = { win, sidebar, views: new Map(), activeId: null, find: null, findOpen: false, findText: '', findStale: false };
   windows.set(win.id, w);
   layout(w);
   sidebar.webContents.loadFile(path.join(__dirname, 'sidebar.html'));
@@ -405,7 +482,7 @@ function createWindow({ activeId, bounds } = {}) {
     win.removeAllListeners('moved');
     win.removeAllListeners('focus');
     // A BaseWindow does not close its views' pages; detach each view while the window exists, then close it.
-    for (const v of [sidebar, ...w.views.values()]) {
+    for (const v of [sidebar, ...w.views.values(), ...(w.find ? [w.find] : [])]) {
       try { win.contentView.removeChildView(v); } catch { /* not attached */ }
       try { if (!v.webContents.isDestroyed()) v.webContents.close(); } catch { /* already gone */ }
     }
@@ -434,10 +511,14 @@ function createWindow({ activeId, bounds } = {}) {
     const evalCode = process.env.CLAUDE_PROFILES_DEBUG_EVAL;
     if (evalCode) setTimeout(() => w.views.get(w.activeId)?.webContents.executeJavaScript(evalCode).then((r) => console.log('[eval] result', r), (e) => console.log('[eval] error', e.message)), 4000);
     if (shot) win.setVisibleOnAllWorkspaces(true); // a window on another desktop never paints
+    // Click a menu item by id after a delay (CLAUDE_PROFILES_DEBUG_MENU=find), to drive the menu in tests.
+    const menuId = process.env.CLAUDE_PROFILES_DEBUG_MENU;
+    if (menuId) setTimeout(() => { win.focus(); Menu.getApplicationMenu()?.getMenuItemById(menuId)?.click(); }, 5000);
     if (shot) setTimeout(async () => {
       fs.writeFileSync(`${shot}-sidebar.png`, (await sidebar.webContents.capturePage()).toPNG());
       const active = w.views.get(w.activeId);
       if (active) fs.writeFileSync(`${shot}-content.png`, (await active.webContents.capturePage()).toPNG());
+      if (w.findOpen) fs.writeFileSync(`${shot}-find.png`, (await w.find.webContents.capturePage()).toPNG());
     }, Number(process.env.CLAUDE_PROFILES_DEBUG_SHOT_DELAY || 7000));
   }
   return w;
@@ -492,7 +573,28 @@ function buildMenu() {
         { role: 'close' },
       ],
     },
-    { role: 'editMenu' },
+    {
+      // The stock Edit menu, plus Find: the pages are Claude's, so without this ⌘F reaches a page that
+      // has no find of its own and does nothing.
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' }, { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' }, { role: 'copy' }, { role: 'paste' },
+        ...(process.platform === 'darwin' ? [{ role: 'pasteAndMatchStyle' }] : []),
+        { role: 'delete' }, { role: 'selectAll' },
+        { type: 'separator' },
+        {
+          label: 'Find',
+          submenu: [
+            { id: 'find', label: 'Find…', accelerator: 'CmdOrCtrl+F', click: () => showFind(focusedState()) },
+            { label: 'Find Next', accelerator: 'CmdOrCtrl+G', click: () => findAgain(true) },
+            { label: 'Find Previous', accelerator: 'CmdOrCtrl+Shift+G', click: () => findAgain(false) },
+          ],
+        },
+        ...(process.platform === 'darwin' ? [{ type: 'separator' }, { label: 'Speech', submenu: [{ role: 'startSpeaking' }, { role: 'stopSpeaking' }] }] : []),
+      ],
+    },
     {
       label: 'View',
       submenu: [
@@ -542,6 +644,13 @@ ipcMain.on('select', (event, id) => {
   const w = [...windows.values()].find((x) => x.sidebar.webContents === event.sender);
   if (id === 'new') startNewProfile(w); else select(w, id);
 });
+// Only a window's own find bar may search its pages.
+const fromFind = (event) => [...windows.values()].find((x) => x.find?.webContents === event.sender) || null;
+ipcMain.on('find', (event, text, opts) => {
+  const w = fromFind(event);
+  if (w && w.findOpen) runFind(w, String(text ?? ''), { forward: opts?.forward !== false, again: !!opts?.again });
+});
+ipcMain.on('find-close', (event) => hideFind(fromFind(event)));
 
 // Server status for the sidebar badges: per profile, whether its servers run here, from a Terminal, or not at all.
 let lastStatus = null;
@@ -592,6 +701,20 @@ async function withTitles(st) {
   return st;
 }
 
+// One start, stop or restart per server at a time. A second Restart while one is under way (a double
+// click, or the button and the "Restart server" prompt) used to stop the server the first had just
+// started, before it had taken its sessions back, and they were left disconnected. The same action
+// joins the one in flight; a different one waits for it.
+const serverOps = new Map(); // key -> { action, done }
+async function oneAtATime(key, action, fn) {
+  const busy = serverOps.get(key);
+  if (busy?.action === action) return busy.done;
+  if (busy) await busy.done.catch(() => {});
+  const done = Promise.resolve().then(fn);
+  serverOps.set(key, { action, done });
+  try { return await done; } finally { if (serverOps.get(key)?.done === done) serverOps.delete(key); }
+}
+
 // Only the app's own screens may call these; profile pages have no preload and cannot reach IPC at all.
 function fromPanel(event, id) {
   return [...windows.values()].find((w) => w.views.get(id)?.webContents === event.sender) || null;
@@ -601,9 +724,9 @@ ipcMain.handle('mgr', async (event, action, ...args) => {
   if (!fromPanel(event, SERVERS)) throw new Error('not allowed');
   const actions = {
     status: async () => { const st = await mgr.status(); pushStatus(st); return withTitles(st); },
-    start: (key) => mgr.startServer(key),
-    stop: (key) => mgr.stopServer(key),
-    restart: async (key) => { await mgr.stopServer(key); await mgr.startServer(key); },
+    start: (key) => oneAtATime(key, 'start', () => mgr.startServer(key)),
+    stop: (key) => oneAtATime(key, 'stop', () => mgr.stopServer(key)),
+    restart: (key) => oneAtATime(key, 'restart', async () => { await mgr.stopServer(key); await mgr.startServer(key); }),
     endSession: (pid) => mgr.endSession(Number(pid)),
     stopUnmanaged: (pid) => mgr.stopUnmanagedServer(Number(pid)),
     keep: (id, on) => mgr.setKeep(id, on),
@@ -825,6 +948,7 @@ async function openSessions(ses, org) {
   }
   return all;
 }
+const roomSaid = new Map(); // environment -> the last "nothing to archive" line logged
 const quietSince = (s) => Date.parse(s.last_event_at || s.updated_at || s.created_at || '') || 0;
 async function makeRoom() {
   let st;
@@ -869,7 +993,10 @@ async function makeRoom() {
             if (a.ok || a.status === 409) { done++; record[s.id] = { profileId: p.id, org: org.uuid, environmentId: e.environment_id, folder: e.bridge_info.directory, title: s.title || null, at: new Date().toISOString() }; }
             else mgr.log(`could not archive session ${s.id} (${a.status}) in ${p.name}`);
           }
-          mgr.log(`${e.bridge_info.directory} in ${p.name} had ${here.length} of ${max} places used: archived ${done} quiet session${done === 1 ? '' : 's'}${done < want ? ` (only ${candidates.length} could be: the rest are running or kept)` : ''}`);
+          const line = `${e.bridge_info.directory} in ${p.name} had ${here.length} of ${max} places used: archived ${done} quiet session${done === 1 ? '' : 's'}${done < want ? ` (only ${candidates.length} could be: the rest are running or kept)` : ''}`;
+          // A pass that could archive nothing repeats itself every few minutes: say it once.
+          if (done || roomSaid.get(e.environment_id) !== line) mgr.log(line);
+          roomSaid.set(e.environment_id, done ? null : line);
           if (done) freed.add(p.id);
         }
         writeJsonFile(roomFile(), record);

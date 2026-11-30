@@ -121,6 +121,8 @@ class FakeWebContents extends EventEmitter {
     this.loads = [];
     this.reloads = 0;
     this.focused = 0;
+    this.finds = []; // findInPage calls: [text, options]
+    this.findStops = []; // stopFindInPage actions
     this.windowOpenHandler = null;
     this.navigationHistory = { goBack: () => this.loads.push('<back>'), goForward: () => this.loads.push('<forward>') };
   }
@@ -149,6 +151,10 @@ class FakeWebContents extends EventEmitter {
   replaceMisspelling(s) { this.replaced = s; }
   copyImageAt(x, y) { this.copiedImageAt = [x, y]; }
   inspectElement(x, y) { this.inspectedAt = [x, y]; }
+  findInPage(text, options = {}) { this.finds.push([text, options]); return this.finds.length; }
+  stopFindInPage(action) { this.findStops.push(action); }
+  // Test helper: the page reports a match count, as Chromium does after findInPage.
+  foundInPage(result) { this.emit('found-in-page', {}, { requestId: this.finds.length, finalUpdate: true, ...result }); }
   // Runs the script against this session's fake localStorage, the way the page would.
   async executeJavaScript(code) {
     const partition = this.session?.partition || 'default';
@@ -175,6 +181,7 @@ class WebContentsView {
   }
   setBounds(b) { this.bounds = b; }
   setVisible(v) { this.visible = v; }
+  setBackgroundColor(c) { this.backgroundColor = c; }
 }
 
 class BaseWindow extends EventEmitter {
